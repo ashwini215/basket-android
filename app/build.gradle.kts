@@ -5,7 +5,7 @@ plugins {
 
 android {
     namespace = "ie.basket.groceries"
-    compileSdk = 36
+    compileSdk = 37
 
     defaultConfig {
         applicationId = "ie.basket.groceries"
