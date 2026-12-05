@@ -1,4 +1,4 @@
-- name: Make Gradle wrapper executable
+name: Make Gradle wrapper executable
   run: chmod +x gradlew
 
 name: Build Android app
