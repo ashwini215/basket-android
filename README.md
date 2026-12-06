@@ -1,69 +1,50 @@
 # Basket — Android grocery planner
 
-Basket is a native Android app for planning a grocery shop, recording receipts and keeping a master list of grocery prices.
+Basket is a native Android app for logging grocery bills, building a reusable grocery list, and keeping a separate saved price for each store.
 
-## Open and run
+## Start with an empty basket
 
-1. Install Android Studio and its Android SDK.
-2. Open this `basket-android` folder in Android Studio.
-3. Let Gradle sync and install Android SDK Platform 36 if prompted.
-4. Start an emulator or connect an Android phone with USB debugging enabled, then press **Run**.
+The app starts with no sample bills, groceries, shopping items, prices, or budget. If an older version of Basket is already installed with the bundled demonstration receipt, the app clears that demo data once when it opens. After that, bills and items you add are kept on your phone.
 
-The project uses JDK 17 or newer, Android Gradle Plugin 9.4.1, Gradle 9.6.0, Kotlin 2.4.21 and Jetpack Compose. Android Studio includes a suitable JDK. The first sync downloads Gradle and the app libraries.
+## Add a grocery bill
 
-To build a debug APK from the project folder on Windows:
+1. Tap **Add bill**.
+2. Choose the purchase date from the calendar and enter the amount paid.
+3. Optionally upload a photo of the bill. Basket reads the image on the phone, tries to identify the store and total, and extracts item names and prices where it can.
+4. Review the store, amount, and scanned text. Correct anything that was misread, then save.
+
+Saving a bill records the date and paid amount. Recognized item prices update the reusable grocery list and the price history for that bill’s store. You can save a bill total even when the photo has no readable item lines.
+
+## Use store-specific prices
+
+Choose Dunnes Stores, Tesco, Lidl, SuperValu, or Aldi from the store menu at the top. The shopping list and estimate use prices saved for that selected store only. Prices from another store are never substituted. Items with no saved price are marked unknown and are left out of the known-price subtotal.
+
+Use **Check list prices online** or the search icon beside a grocery to open a store-focused web search. Enter the listing price you find and save it. The price is then remembered for that store and used in future estimates. Retailer listings are not automatically imported; prices may vary by branch, stock, and loyalty offers.
+
+## Themes and local data
+
+Use the palette button in the top bar to switch among Garden, Berry, Ocean, and Night. Choose **Add a theme** to name a theme and set its accent colour. Bills, grocery lists, store prices, and themes are stored locally on the phone. Receipt text recognition also runs locally.
+
+## Build the APK on GitHub
+
+The project includes `.github/workflows/android.yml`. GitHub Actions builds a debug APK on pushes to `main`, pull requests, or when started manually. To upload the project using GitHub’s website, no Windows Git installation is required:
+
+1. Create an empty repository on GitHub.
+2. Open the repository and choose **Add file → Upload files**.
+3. Extract the project ZIP first. Upload the contents of the `basket-android` folder to the repository root, including `app`, `gradle`, and the Gradle files.
+4. Add `.github/workflows/android.yml` at that exact path if the upload page does not include hidden `.github` folders.
+5. Commit the uploaded files to the `main` branch.
+6. Open **Actions**, select **Build Android app**, then choose **Run workflow** if a build has not started automatically.
+7. Open the latest successful run and download the `basket-debug-apk` artifact. Extract its ZIP to get `app-debug.apk`.
+
+The artifact is a debug APK for trying on a device; it is not a Play Store release build.
+
+## Build locally on Windows
+
+Open PowerShell in this project folder and run:
 
 ```powershell
 .\gradlew.bat assembleDebug
 ```
 
-The APK is created at `app/build/outputs/apk/debug/app-debug.apk`.
-
-## Build the APK on GitHub
-
-The repository includes a GitHub Actions workflow at `.github/workflows/android.yml`. It builds a debug APK whenever you push to `main`, open a pull request, or manually start the workflow. The APK is saved as a GitHub Actions artifact for 30 days.
-
-1. Push this project to a GitHub repository using the steps below.
-2. Open the repository on GitHub and select the **Actions** tab. If GitHub asks, choose **I understand my workflows, go ahead and enable them**.
-3. Open **Build Android app**. To build immediately without making a new commit, choose **Run workflow**, select `main`, and confirm. A push to `main` starts a build automatically.
-4. Open the latest run and wait for the green check mark.
-5. On the run summary page, download the `basket-debug-apk` artifact. Extract the downloaded ZIP to get `app-debug.apk`.
-
-The APK is a debug build for installing and trying the app. It is not a signed release for Google Play.
-
-## What it does
-
-- Starts with the attached Dunnes Stores Swan Centre receipt: 20 purchase lines, €4.00 saver deal, €10.00 voucher and €45.04 paid. The date is blank because it is not visible on the receipt.
-- Builds a master grocery list from saved bills, remembering the latest price and purchase count.
-- Lets you add groceries, adjust quantities, mark items picked up, set a budget and see a planned total.
-- Scans a receipt photo with on-device text recognition. Review or correct the detected text before saving; receipt layouts can make OCR imperfect.
-- Offers Garden, Berry, Ocean and Night palettes, plus an option to add a named theme with a chosen accent colour.
-- Opens store-focused web searches for Dunnes, Tesco, Lidl, SuperValu and Aldi. Enter the price you find to save it for that store. Prices are not automatically read from retailer sites, and some listings depend on branch, stock or loyalty offers.
-
-Receipts, list items, prices and themes are stored locally on the phone using app preferences. Receipt OCR is processed on the device. Price searches open in the browser.
-
-## Add the project to GitHub
-
-### Option A: GitHub website
-
-1. Sign in to [GitHub](https://github.com) and choose **New repository**.
-2. Name it `basket-android`; choose Public or Private.
-3. Leave **Add a README**, **.gitignore** and **license** unchecked because the project already contains its README and `.gitignore`.
-4. Create the repository.
-5. On the new repository page, choose **Add file → Upload files**.
-6. Open this `basket-android` folder in File Explorer, select its contents (including the `app`, `gradle` folders and the Gradle files), and drag them into GitHub’s upload area. Do not upload the parent `outputs` folder.
-7. Enter a commit message such as `Add Basket Android app`, then choose **Commit changes**.
-
-### Option B: Git command line
-
-Create an empty repository on GitHub first, then open PowerShell in this folder and run:
-
-```powershell
-git init -b main
-git add .
-git commit -m "Add Basket Android app"
-git remote add origin https://github.com/YOUR-USERNAME/basket-android.git
-git push -u origin main
-```
-
-Replace `YOUR-USERNAME` with your GitHub username. If Git asks you to sign in, complete the browser sign-in prompt.
+The APK is written to `app/build/outputs/apk/debug/app-debug.apk`. The project targets Android SDK 36 and uses JDK 17 or newer. Android Studio can install the SDK and JDK during setup.

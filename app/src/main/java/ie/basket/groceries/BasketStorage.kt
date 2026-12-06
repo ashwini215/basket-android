@@ -9,7 +9,19 @@ class BasketStorage(context: Context) {
 
     fun load(): BasketState {
         val saved = preferences.getString("state", null) ?: return BasketData.initialState()
-        return runCatching { decode(JSONObject(saved)) }.getOrElse { BasketData.initialState() }
+        val loaded = runCatching { decode(JSONObject(saved)) }.getOrElse { BasketData.initialState() }
+        // The first app version shipped with a demonstration receipt and list. Clear that seed once
+        // so an upgrade also opens on a genuinely empty basket.
+        if (loaded.receipts.any { it.id == "example-dunnes-receipt" }) {
+            val clean = BasketData.initialState().copy(
+                selectedStore = loaded.selectedStore,
+                themeId = loaded.themeId,
+                customThemes = loaded.customThemes,
+            )
+            save(clean)
+            return clean
+        }
+        return loaded
     }
 
     fun save(state: BasketState) {
@@ -38,6 +50,8 @@ class BasketStorage(context: Context) {
                     put("promotions", receipt.promotions)
                     put("voucher", receipt.voucher)
                     put("photoName", receipt.photoName)
+                    put("paidAmount", receipt.paidAmount ?: JSONObject.NULL)
+                    put("imagePath", receipt.imagePath)
                     put("lines", JSONArray().apply {
                         receipt.lines.forEach { line ->
                             put(JSONObject().put("id", line.id).put("name", line.name).put("price", line.price)
@@ -80,6 +94,8 @@ class BasketStorage(context: Context) {
                 receipt.getString("id"), receipt.optString("store", "Dunnes Stores"), receipt.optString("branch"),
                 receipt.optString("date"), lines, receipt.optDouble("promotions"), receipt.optDouble("voucher"),
                 receipt.optString("photoName"),
+                if (receipt.has("paidAmount") && !receipt.isNull("paidAmount")) receipt.optDouble("paidAmount") else null,
+                receipt.optString("imagePath"),
             )
         }
         val prices = buildMap {
@@ -96,8 +112,8 @@ class BasketStorage(context: Context) {
                 theme.getString("background"), theme.optBoolean("dark"))
         }
         return BasketState(
-            shopping = if (root.has("shopping")) shopping else defaults.shopping,
-            groceries = groceries.ifEmpty { defaults.groceries },
+            shopping = shopping,
+            groceries = groceries,
             receipts = receipts,
             storePrices = prices,
             selectedStore = root.optString("selectedStore", defaults.selectedStore),

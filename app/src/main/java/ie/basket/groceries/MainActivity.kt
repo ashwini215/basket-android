@@ -1,9 +1,11 @@
 package ie.basket.groceries
 
+import android.app.DatePickerDialog
 import android.content.Intent
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,6 +39,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -97,7 +100,9 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.text.SimpleDateFormat
+import java.io.File
 import java.util.Date
+import java.util.Calendar
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -127,14 +132,18 @@ private fun BasketApp() {
     var receiptDialog by remember { mutableStateOf(false) }
     var addItemDialog by remember { mutableStateOf(false) }
     var priceDialog by remember { mutableStateOf(false) }
+    var priceSearchGrocery by remember { mutableStateOf<Grocery?>(null) }
     var budgetDialog by remember { mutableStateOf(false) }
 
     var receiptStore by remember { mutableStateOf(data.selectedStore) }
     var receiptBranch by remember { mutableStateOf("") }
     var receiptDate by remember { mutableStateOf(today()) }
+    var receiptAmount by remember { mutableStateOf("") }
     var receiptText by remember { mutableStateOf("") }
     var receiptVoucher by remember { mutableStateOf("") }
     var receiptPhotoName by remember { mutableStateOf("") }
+    var receiptImagePath by remember { mutableStateOf("") }
+    var receiptDetectedStore by remember { mutableStateOf<String?>(null) }
     var ocrBusy by remember { mutableStateOf(false) }
 
     val currentTheme = (BasketData.builtInThemes + data.customThemes)
@@ -163,9 +172,35 @@ private fun BasketApp() {
         }.onFailure { showMessage("No browser app is available") }
     }
 
+    fun storeReceiptImage(uri: Uri): Pair<String, String> {
+        val displayName = runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "grocery-bill.jpg"
+        val extension = displayName.substringAfterLast('.', "jpg").lowercase(Locale.ROOT)
+            .filter { it.isLetterOrDigit() }.take(5).ifBlank { "jpg" }
+        val directory = File(context.filesDir, "receipts").apply { mkdirs() }
+        val destination = File(directory, "bill-${System.currentTimeMillis()}.$extension")
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            destination.outputStream().use { output -> input.copyTo(output) }
+        } ?: error("Could not read the selected bill")
+        return displayName to destination.absolutePath
+    }
+
+    fun chooseReceiptDate() {
+        val current = runCatching { SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).parse(receiptDate) }.getOrNull() ?: Date()
+        val calendar = Calendar.getInstance().apply { time = current }
+        DatePickerDialog(context, { _, year, month, day ->
+            receiptDate = "%04d-%02d-%02d".format(Locale.ROOT, year, month + 1, day)
+        }, calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH), calendar.get(Calendar.DAY_OF_MONTH)).show()
+    }
+
     val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
-            receiptPhotoName = uri.lastPathSegment?.substringAfterLast('/') ?: "Receipt photo"
+            runCatching { storeReceiptImage(uri) }
+                .onSuccess { (name, path) -> receiptPhotoName = name; receiptImagePath = path }
+                .onFailure { showMessage("Could not save this bill photo, but I’ll still try to read it") }
             ocrBusy = true
             runCatching {
                 val image = InputImage.fromFilePath(context, uri)
@@ -174,8 +209,13 @@ private fun BasketApp() {
                     .addOnSuccessListener { result ->
                         receiptText = result.text
                         val parsed = BasketData.parseReceipt(result.text)
+                        BasketData.detectStore(result.text)?.let { detected ->
+                            receiptStore = detected
+                            receiptDetectedStore = detected
+                        }
+                        parsed.total?.let { receiptAmount = "%.2f".format(Locale.US, it) }
                         receiptVoucher = if (parsed.voucher > 0) "%.2f".format(Locale.US, parsed.voucher) else ""
-                        showMessage("Read ${parsed.lines.size} item lines. Check them before saving.")
+                        showMessage("Read ${parsed.lines.size} items${if (parsed.total != null) " and the bill total" else ""}. Review before saving.")
                     }
                     .addOnFailureListener { showMessage("Could not read this photo. You can paste the receipt text instead.") }
                     .addOnCompleteListener {
@@ -228,13 +268,16 @@ private fun BasketApp() {
                             receiptStore = data.selectedStore
                             receiptBranch = ""
                             receiptDate = today()
+                            receiptAmount = ""
                             receiptText = ""
                             receiptVoucher = ""
                             receiptPhotoName = ""
+                            receiptImagePath = ""
+                            receiptDetectedStore = null
                             receiptDialog = true
                         }) {
                             Icon(Icons.Filled.Add, contentDescription = null)
-                            Text("Receipt")
+                            Text("Add bill")
                         }
                     },
                 )
@@ -266,8 +309,20 @@ private fun BasketApp() {
                     data = data,
                     estimate = estimate,
                     onNavigate = { page = it },
+                    onAddBill = {
+                        receiptStore = data.selectedStore
+                        receiptBranch = ""
+                        receiptDate = today()
+                        receiptAmount = ""
+                        receiptText = ""
+                        receiptVoucher = ""
+                        receiptPhotoName = ""
+                        receiptImagePath = ""
+                        receiptDetectedStore = null
+                        receiptDialog = true
+                    },
                     onToggle = { id -> update { old -> old.copy(shopping = old.shopping.map { line -> if (line.id == id) line.copy(checked = !line.checked) else line }) } },
-                    onPriceCheck = { priceDialog = true },
+                    onPriceCheck = { priceSearchGrocery = null; priceDialog = true },
                     onBudget = { budgetDialog = true },
                 )
                 AppPage.Shopping -> ShoppingScreen(
@@ -283,7 +338,7 @@ private fun BasketApp() {
                         }) }
                     },
                     onRemove = { id -> update { it.copy(shopping = it.shopping.filterNot { line -> line.id == id }) } },
-                    onPriceCheck = { priceDialog = true },
+                    onPriceCheck = { priceSearchGrocery = null; priceDialog = true },
                 )
                 AppPage.Pantry -> PantryScreen(
                     data = data,
@@ -296,7 +351,7 @@ private fun BasketApp() {
                         }
                         showMessage("Added to your shopping list")
                     },
-                    onSearchPrice = { grocery -> startStoreSearch(grocery) },
+                    onSearchPrice = { grocery -> priceSearchGrocery = grocery; priceDialog = true },
                 )
                 AppPage.Receipts -> ReceiptsScreen(data.receipts)
             }
@@ -310,21 +365,29 @@ private fun BasketApp() {
             store = receiptStore,
             branch = receiptBranch,
             date = receiptDate,
+            amount = receiptAmount,
             text = receiptText,
             voucher = receiptVoucher,
             photoName = receiptPhotoName,
+            detectedStore = receiptDetectedStore,
             parsing = ocrBusy,
             parsed = parsed,
             onStore = { receiptStore = it },
             onBranch = { receiptBranch = it },
-            onDate = { receiptDate = it },
-            onText = { receiptText = it },
+            onAmount = { receiptAmount = it },
+            onText = {
+                receiptText = it
+                BasketData.detectStore(it)?.let { detected -> receiptStore = detected; receiptDetectedStore = detected }
+                if (receiptAmount.isBlank()) BasketData.parseReceipt(it).total?.let { total -> receiptAmount = "%.2f".format(Locale.US, total) }
+            },
             onVoucher = { receiptVoucher = it },
             onChoosePhoto = { photoPicker.launch("image/*") },
+            onPickDate = ::chooseReceiptDate,
             onDismiss = { receiptDialog = false },
             onSave = {
-                if (parsed.lines.isEmpty()) {
-                    showMessage("Add or scan some item lines first")
+                val enteredAmount = receiptAmount.replace(',', '.').toDoubleOrNull() ?: parsed.total
+                if (enteredAmount == null || enteredAmount <= 0.0) {
+                    showMessage("Enter the bill amount or upload a bill with a readable total")
                 } else {
                     val voucher = receiptVoucher.toDoubleOrNull() ?: parsed.voucher
                     val receipt = GroceryReceipt(
@@ -336,6 +399,8 @@ private fun BasketApp() {
                         promotions = parsed.promotions,
                         voucher = voucher,
                         photoName = receiptPhotoName,
+                        paidAmount = enteredAmount,
+                        imagePath = receiptImagePath,
                     )
                     update { old ->
                         val groceryMap = old.groceries.associateBy { it.id }.toMutableMap()
@@ -362,7 +427,7 @@ private fun BasketApp() {
                     }
                     receiptDialog = false
                     page = AppPage.Receipts
-                    showMessage("Receipt saved · grocery list updated")
+                    showMessage(if (parsed.lines.isEmpty()) "Bill saved · add item lines later to grow this store’s grocery list" else "Bill saved · ${parsed.lines.size} items added to ${receiptStore} prices")
                 }
             },
         )
@@ -370,7 +435,7 @@ private fun BasketApp() {
 
     if (addItemDialog) {
         AddGroceryDialog(
-            groceries = data.groceries,
+            data = data,
             onDismiss = { addItemDialog = false },
             onCreate = { name ->
                 val normalized = BasketData.cleanName(name)
@@ -384,6 +449,7 @@ private fun BasketApp() {
                 else data.shopping.map { if (it.id == id) it.copy(quantity = it.quantity + 1, checked = false) else it }
                 commit(data.copy(groceries = groceries, shopping = shopping))
                 addItemDialog = false
+                if (data.storePrices[data.selectedStore]?.get(id) == null) priceDialog = true
             },
             onAdd = { grocery ->
                 val existing = data.shopping.firstOrNull { it.id == grocery.id }
@@ -391,6 +457,7 @@ private fun BasketApp() {
                 else data.shopping.map { if (it.id == grocery.id) it.copy(quantity = it.quantity + 1, checked = false) else it }
                 commit(data.copy(shopping = shopping))
                 addItemDialog = false
+                if (data.storePrices[data.selectedStore]?.get(grocery.id) == null) priceDialog = true
             },
         )
     }
@@ -398,7 +465,8 @@ private fun BasketApp() {
     if (priceDialog) {
         PriceCheckDialog(
             data = data,
-            onDismiss = { priceDialog = false },
+            focusItem = priceSearchGrocery,
+            onDismiss = { priceDialog = false; priceSearchGrocery = null },
             onSearch = ::startStoreSearch,
             onSave = { changes ->
                 val byStore = data.storePrices.toMutableMap()
@@ -407,6 +475,7 @@ private fun BasketApp() {
                 byStore[data.selectedStore] = prices
                 commit(data.copy(storePrices = byStore))
                 priceDialog = false
+                priceSearchGrocery = null
                 showMessage("Prices saved for ${data.selectedStore}")
             },
         )
@@ -448,14 +517,16 @@ private fun today(): String = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format
 private fun priceFor(data: BasketState, id: String): Pair<Double, String> {
     val saved = data.storePrices[data.selectedStore]?.get(id)
     if (saved != null) return saved to "Saved ${data.selectedStore} price"
-    val grocery = data.groceries.firstOrNull { it.id == id }
-    return if (grocery != null && grocery.lastPrice > 0) grocery.lastPrice to "Last seen at ${grocery.store}"
-    else 0.0 to "Price not recorded"
+    return 0.0 to "No ${data.selectedStore} price yet"
 }
 
 private fun shoppingTotal(data: BasketState): Double = data.shopping.filterNot { it.checked }.sumOf { item ->
     priceFor(data, item.id).first * item.quantity
 }
+
+private fun missingPriceCount(data: BasketState): Int = data.shopping
+    .filterNot { it.checked }
+    .count { data.storePrices[data.selectedStore]?.get(it.id) == null }
 
 @Composable
 private fun BasketThemeFrame(theme: BasketTheme, content: @Composable () -> Unit) {
@@ -546,22 +617,34 @@ private fun OverviewScreen(
     data: BasketState,
     estimate: Double,
     onNavigate: (AppPage) -> Unit,
+    onAddBill: () -> Unit,
     onToggle: (String) -> Unit,
     onPriceCheck: () -> Unit,
     onBudget: () -> Unit,
 ) {
     val open = data.shopping.filterNot { it.checked }
     ScreenColumn {
-        ScreenTitle("A little more organised", "Your groceries, at a glance.", "Plan the shop, keep your favourites and track prices you’ve checked.")
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.fillMaxWidth()) {
-            StatTile("Planned spend", BasketData.money(estimate), "Saved grocery prices", Icons.Filled.ShoppingCart, Modifier.weight(1f))
-            StatTile("On your list", open.size.toString(), "Items to pick up", Icons.Filled.ShoppingBag, Modifier.weight(1f))
-            StatTile("Remembered", data.groceries.size.toString(), "From receipts", Icons.Filled.ReceiptLong, Modifier.weight(1f))
+        ScreenTitle("Your basket", "A fresh start.", "Add bills as you shop. Basket will learn what you buy and what it costs at each store.")
+        if (data.receipts.isEmpty() && data.groceries.isEmpty() && data.shopping.isEmpty()) {
+            SectionCard(title = "Start with your first bill", subtitle = "Add the total and date, then upload a receipt photo. We’ll detect the store and read the items where possible.") {
+                Button(onClick = onAddBill, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Add your first bill")
+                }
+            }
+        } else {
+            Row(horizontalArrangement = Arrangement.spacedBy(9.dp), modifier = Modifier.fillMaxWidth()) {
+                StatTile("Known subtotal", BasketData.money(estimate), "${missingPriceCount(data)} prices unknown at ${data.selectedStore}", Icons.Filled.ShoppingCart, Modifier.weight(1f))
+                StatTile("On your list", open.size.toString(), "Items to pick up", Icons.Filled.ShoppingBag, Modifier.weight(1f))
+                StatTile("Master items", data.groceries.size.toString(), "From your bills", Icons.Filled.ReceiptLong, Modifier.weight(1f))
+            }
+            if (data.budget > 0.0) BudgetCard(data.budget, estimate, onBudget)
+            else OutlinedButton(onClick = onBudget, modifier = Modifier.fillMaxWidth()) { Text("＋ Set a weekly budget") }
         }
-        BudgetCard(data.budget, estimate, onBudget)
         SectionCard(
             title = "Next shop",
-            subtitle = "List estimate uses your most recent saved prices.",
+            subtitle = "Prices are looked up separately for ${data.selectedStore}.",
             trailing = { TextButton(onClick = { onNavigate(AppPage.Shopping) }) { Text("Full list →", fontSize = 11.sp) } },
         ) {
             if (open.isEmpty()) EmptyMessage("Your list is clear", "Add a few groceries whenever you are ready.")
@@ -571,8 +654,12 @@ private fun OverviewScreen(
             }
             Divider(Modifier.padding(vertical = 8.dp), color = MaterialTheme.colorScheme.surfaceVariant)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Planned total", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                Text(if (missingPriceCount(data) == 0) "Estimated total" else "Known-price subtotal", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 Text(BasketData.money(estimate), fontWeight = FontWeight.Bold, fontSize = 13.sp)
+            }
+            if (missingPriceCount(data) > 0) {
+                Text("${missingPriceCount(data)} item${if (missingPriceCount(data) == 1) "" else "s"} still need a ${data.selectedStore} price. Check online below.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp, modifier = Modifier.padding(top = 5.dp))
             }
         }
         val last = data.receipts.firstOrNull()
@@ -666,10 +753,10 @@ private fun ShoppingScreen(
         data.groceries.firstOrNull { it.id == line.id }?.name?.contains(query, true) == true
     }
     ScreenColumn {
-        ScreenTitle("Ready when you are", "Your shopping list", "A running estimate from your saved receipt prices and store checks.")
+        ScreenTitle("Ready when you are", "Your shopping list", "Prices and estimates use ${data.selectedStore} only. Unknown prices are not included in the subtotal.")
         SectionCard(
             title = "The next shop",
-            subtitle = "${data.shopping.count { !it.checked }} to pick up · ${data.selectedStore}",
+            subtitle = "${data.shopping.count { !it.checked }} to pick up · ${data.selectedStore} · ${missingPriceCount(data)} unknown prices",
             trailing = { Text(BasketData.money(estimate), fontWeight = FontWeight.Bold, fontSize = 17.sp) },
         ) {
             OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -688,7 +775,7 @@ private fun ShoppingScreen(
             }
         }
         PriceCheckCard(data.selectedStore, onCheck = onPriceCheck)
-        Text("When a store price is missing, the estimate falls back to your last receipt price.",
+        Text("Known-price subtotal: ${BasketData.money(estimate)}. ${missingPriceCount(data)} items without a saved ${data.selectedStore} price are excluded. Search online below and save each found price.",
             color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 4.dp))
     }
 }
@@ -697,7 +784,7 @@ private fun ShoppingScreen(
 private fun PantryScreen(data: BasketState, onAdd: (Grocery) -> Unit, onSearchPrice: (Grocery) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     ScreenColumn {
-        ScreenTitle("Built from your bills", "Your grocery cupboard", "Your reusable master list, with the latest price seen on each item.")
+        ScreenTitle("Built from your bills", "Your grocery cupboard", "One master grocery list, with a separate saved price for each store. Prices shown below are for ${data.selectedStore} only.")
         OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true,
             label = { Text("Search grocery history") }, leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) })
         if (data.groceries.isEmpty()) EmptyMessage("No groceries yet", "Save a receipt to start your master list.")
@@ -706,10 +793,11 @@ private fun PantryScreen(data: BasketState, onAdd: (Grocery) -> Unit, onSearchPr
                 Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text(grocery.name, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                        Text("Last seen at ${grocery.store} · bought ${grocery.purchases}×", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("${data.selectedStore} · ${if (data.storePrices[data.selectedStore]?.get(grocery.id) == null) "price not saved" else "price from your bills or online check"}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Column(horizontalAlignment = Alignment.End) {
-                        Text(if (grocery.lastPrice > 0) BasketData.money(grocery.lastPrice) else "—", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        val storePrice = data.storePrices[data.selectedStore]?.get(grocery.id)
+                        Text(storePrice?.let(BasketData::money) ?: "—", fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(onClick = { onSearchPrice(grocery) }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Filled.Search, contentDescription = "Search ${grocery.name} online", modifier = Modifier.size(17.dp))
@@ -731,7 +819,11 @@ private fun ReceiptsScreen(receipts: List<GroceryReceipt>) {
         receipts.forEach { receipt ->
             SectionCard(
                 title = "${receipt.store} · ${receipt.branch.ifBlank { "Grocery shop" }}",
-                subtitle = if (receipt.date.isBlank()) "Date not shown · ${receipt.lines.size} item lines" else "${receipt.date} · ${receipt.lines.size} item lines",
+                subtitle = buildString {
+                    append(if (receipt.date.isBlank()) "Date not shown" else receipt.date)
+                    append(" · ")
+                    append(if (receipt.lines.isEmpty()) "Bill total only" else "${receipt.lines.size} item lines")
+                },
                 trailing = { Text(BasketData.money(receipt.paid), fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             ) {
                 receipt.lines.forEach { line ->
@@ -742,11 +834,11 @@ private fun ReceiptsScreen(receipts: List<GroceryReceipt>) {
                     }
                 }
                 Divider(Modifier.padding(vertical = 9.dp), color = MaterialTheme.colorScheme.surfaceVariant)
-                ReceiptTotal("Items", receipt.subtotal)
+                if (receipt.lines.isNotEmpty()) ReceiptTotal("Items", receipt.subtotal)
                 if (receipt.promotions > 0) ReceiptTotal("Saver deal", -receipt.promotions)
                 if (receipt.voucher > 0) ReceiptTotal("Voucher", -receipt.voucher)
                 ReceiptTotal("Paid", receipt.paid, bold = true)
-                if (receipt.photoName.isNotBlank()) Text("Photo: ${receipt.photoName}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp))
+                if (receipt.photoName.isNotBlank()) Text("Bill photo saved: ${receipt.photoName}", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 5.dp))
             }
         }
     }
@@ -769,7 +861,7 @@ private fun ReceiptSummaryCard(receipt: GroceryReceipt, onClick: () -> Unit) {
             Text(BasketData.money(receipt.paid), color = MaterialTheme.colorScheme.onPrimary, fontSize = 28.sp, fontWeight = FontWeight.Bold)
             Text("${receipt.branch} · ${if (receipt.date.isBlank()) "Date not shown" else receipt.date}", color = MaterialTheme.colorScheme.onPrimary.copy(alpha = .8f), fontSize = 10.sp)
             Spacer(Modifier.height(10.dp))
-            Text("${receipt.lines.size} item lines · ${BasketData.money(receipt.savings)} saved", color = MaterialTheme.colorScheme.onPrimary, fontSize = 10.sp)
+            Text(if (receipt.lines.isEmpty()) "Bill total saved · no item lines detected" else "${receipt.lines.size} item lines · ${BasketData.money(receipt.savings)} saved", color = MaterialTheme.colorScheme.onPrimary, fontSize = 10.sp)
         }
     }
 }
@@ -813,50 +905,71 @@ private fun ReceiptDialog(
     store: String,
     branch: String,
     date: String,
+    amount: String,
     text: String,
     voucher: String,
     photoName: String,
+    detectedStore: String?,
     parsing: Boolean,
     parsed: ParsedReceipt,
     onStore: (String) -> Unit,
     onBranch: (String) -> Unit,
-    onDate: (String) -> Unit,
+    onAmount: (String) -> Unit,
     onText: (String) -> Unit,
     onVoucher: (String) -> Unit,
     onChoosePhoto: () -> Unit,
+    onPickDate: () -> Unit,
     onDismiss: () -> Unit,
     onSave: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add a grocery receipt", fontWeight = FontWeight.Bold) },
+        title = { Text("Add a grocery bill", fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text("Scan a bill or paste its text. Review the extracted lines before saving.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
+                Text("Record the amount and date. Add a bill photo to detect the store and build its item-price list.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 11.sp)
                 StoreDropdown(store, onStore, label = "Store")
+                Text(
+                    detectedStore?.let { "Detected $it from the bill — change the store above if needed." }
+                        ?: "We’ll try to detect the store from your uploaded bill.",
+                    color = MaterialTheme.colorScheme.primary,
+                    fontSize = 10.sp,
+                )
                 OutlinedTextField(branch, onBranch, label = { Text("Branch or note") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                OutlinedTextField(date, onDate, label = { Text("Purchase date (YYYY-MM-DD)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedButton(onClick = onPickDate, modifier = Modifier.fillMaxWidth()) {
+                    Icon(Icons.Filled.CalendarMonth, contentDescription = null, modifier = Modifier.size(17.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Purchase date · $date")
+                }
+                OutlinedTextField(
+                    value = amount,
+                    onValueChange = { onAmount(it.filter { c -> c.isDigit() || c == '.' || c == ',' }) },
+                    label = { Text("Bill amount paid (€)") },
+                    placeholder = { Text("0.00") },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                )
                 OutlinedButton(onClick = onChoosePhoto, modifier = Modifier.fillMaxWidth()) {
                     if (parsing) CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                     else Icon(Icons.Filled.ReceiptLong, contentDescription = null, modifier = Modifier.size(17.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(if (parsing) "Reading receipt photo…" else "Choose receipt photo · on-device OCR", fontSize = 11.sp)
+                    Text(if (parsing) "Reading bill photo…" else "Upload bill photo · detect store and items", fontSize = 11.sp)
                 }
-                if (photoName.isNotBlank()) Text("Photo: $photoName", fontSize = 9.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (photoName.isNotBlank()) Text("Bill attached: $photoName", fontSize = 10.sp, color = MaterialTheme.colorScheme.primary)
                 OutlinedTextField(
                     text, onText, modifier = Modifier.fillMaxWidth().height(150.dp),
-                    label = { Text("Receipt text / item lines") },
+                    label = { Text("Review or correct scanned bill text") },
                     placeholder = { Text("MILK                 1.49\nSAVER DEAL          -4.00\nDISCOUNT VOUCHER    10.00", fontSize = 10.sp) },
-                    supportingText = { Text("One product per line, with its price at the end. OCR runs on the phone; correct any mistakes.", fontSize = 9.sp) },
+                    supportingText = { Text("Scanning runs on the phone. Correct item names or prices here before saving.", fontSize = 9.sp) },
                 )
                 OutlinedTextField(voucher, onVoucher, label = { Text("Voucher (€)") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
                 if (text.isNotBlank()) {
-                    Text("${parsed.lines.size} item lines · ${BasketData.money(parsed.lines.sumOf { it.price * it.quantity })} items · ${BasketData.money(parsed.promotions + parsed.voucher)} detected savings",
+                    Text("${parsed.lines.size} item lines · ${parsed.total?.let { BasketData.money(it) } ?: "bill total not detected"} · ${BasketData.money(parsed.promotions + parsed.voucher)} detected savings",
                         color = MaterialTheme.colorScheme.primary, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
         },
-        confirmButton = { Button(onClick = onSave, enabled = !parsing) { Text("Save receipt") } },
+        confirmButton = { Button(onClick = onSave, enabled = !parsing) { Text("Save bill") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
 }
@@ -876,7 +989,7 @@ private fun StoreDropdown(selected: String, onSelect: (String) -> Unit, label: S
 }
 
 @Composable
-private fun AddGroceryDialog(groceries: List<Grocery>, onDismiss: () -> Unit, onCreate: (String) -> Unit, onAdd: (Grocery) -> Unit) {
+private fun AddGroceryDialog(data: BasketState, onDismiss: () -> Unit, onCreate: (String) -> Unit, onAdd: (Grocery) -> Unit) {
     var query by rememberSaveable { mutableStateOf("") }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -886,11 +999,12 @@ private fun AddGroceryDialog(groceries: List<Grocery>, onDismiss: () -> Unit, on
                 OutlinedTextField(query, { query = it }, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text("Find a grocery") })
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
-                    items(groceries.filter { it.name.contains(query, true) }.take(30), key = { it.id }) { item ->
+                    items(data.groceries.filter { it.name.contains(query, true) }.take(30), key = { it.id }) { item ->
                         Row(Modifier.fillMaxWidth().clickable { onAdd(item) }.padding(vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(item.name, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                Text(if (item.lastPrice > 0) "Last receipt · ${BasketData.money(item.lastPrice)}" else "No price yet",
+                                val storePrice = data.storePrices[data.selectedStore]?.get(item.id)
+                                Text(storePrice?.let { "${data.selectedStore} · ${BasketData.money(it)}" } ?: "No ${data.selectedStore} price yet",
                                     color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 9.sp)
                             }
                             TextButton(onClick = { onAdd(item) }) { Text("Add") }
@@ -898,7 +1012,7 @@ private fun AddGroceryDialog(groceries: List<Grocery>, onDismiss: () -> Unit, on
                         Divider(color = MaterialTheme.colorScheme.surfaceVariant)
                     }
                 }
-                if (query.isNotBlank() && groceries.none { it.name.equals(query, true) }) {
+                if (query.isNotBlank() && data.groceries.none { it.name.equals(query, true) }) {
                     TextButton(onClick = { onCreate(query) }, modifier = Modifier.align(Alignment.End)) { Text("+ Create ‘$query’") }
                 }
             }
@@ -908,10 +1022,11 @@ private fun AddGroceryDialog(groceries: List<Grocery>, onDismiss: () -> Unit, on
 }
 
 @Composable
-private fun PriceCheckDialog(data: BasketState, onDismiss: () -> Unit, onSearch: (Grocery) -> Unit, onSave: (Map<String, Double>) -> Unit) {
-    val draft = remember(data.selectedStore, data.shopping) {
+private fun PriceCheckDialog(data: BasketState, focusItem: Grocery?, onDismiss: () -> Unit, onSearch: (Grocery) -> Unit, onSave: (Map<String, Double>) -> Unit) {
+    val targetLines = focusItem?.let { listOf(BasketLine(it.id)) } ?: data.shopping.filterNot { it.checked }
+    val draft = remember(data.selectedStore, data.shopping, data.storePrices, focusItem?.id) {
         mutableStateMapOf<String, String>().apply {
-            data.shopping.filterNot { it.checked }.forEach { line ->
+            targetLines.forEach { line ->
                 val price = data.storePrices[data.selectedStore]?.get(line.id)
                 put(line.id, price?.toString().orEmpty())
             }
@@ -919,18 +1034,20 @@ private fun PriceCheckDialog(data: BasketState, onDismiss: () -> Unit, onSearch:
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Check ${data.selectedStore} prices", fontWeight = FontWeight.Bold) },
+        title = { Text(if (focusItem == null) "Check ${data.selectedStore} prices" else "${data.selectedStore}: ${focusItem.name}", fontWeight = FontWeight.Bold) },
         text = {
             Column(Modifier.fillMaxWidth().height(420.dp)) {
                 Text("Search opens store-focused results. Enter the listing price here to save it.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 10.sp)
                 Spacer(Modifier.height(8.dp))
                 LazyColumn(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    items(data.shopping.filterNot { it.checked }, key = { it.id }) { line ->
+                    items(targetLines, key = { it.id }) { line ->
                         val grocery = data.groceries.firstOrNull { it.id == line.id } ?: return@items
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                             Column(Modifier.weight(1f)) {
                                 Text(grocery.name, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("Last seen ${BasketData.money(grocery.lastPrice)} at ${grocery.store}", fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                val savedPrice = data.storePrices[data.selectedStore]?.get(grocery.id)
+                                Text(savedPrice?.let { "Saved here · ${BasketData.money(it)}" } ?: "No ${data.selectedStore} price · search online",
+                                    fontSize = 8.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             IconButton(onClick = { onSearch(grocery) }, modifier = Modifier.size(32.dp)) {
                                 Icon(Icons.Filled.OpenInNew, contentDescription = "Search ${grocery.name}", modifier = Modifier.size(16.dp))

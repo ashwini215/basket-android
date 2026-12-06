@@ -33,9 +33,11 @@ data class GroceryReceipt(
     val promotions: Double = 0.0,
     val voucher: Double = 0.0,
     val photoName: String = "",
+    val paidAmount: Double? = null,
+    val imagePath: String = "",
 ) {
     val subtotal: Double get() = lines.sumOf { it.price * it.quantity }
-    val paid: Double get() = (subtotal - promotions - voucher).coerceAtLeast(0.0)
+    val paid: Double get() = paidAmount ?: (subtotal - promotions - voucher).coerceAtLeast(0.0)
     val savings: Double get() = promotions + voucher
 }
 
@@ -62,6 +64,7 @@ data class ParsedReceipt(
     val lines: List<ReceiptLine>,
     val promotions: Double,
     val voucher: Double,
+    val total: Double? = null,
 )
 
 object BasketData {
@@ -94,66 +97,41 @@ object BasketData {
     fun money(value: Double): String = NumberFormat.getCurrencyInstance(Locale.forLanguageTag("en-IE"))
         .format(value)
 
-    fun initialState(): BasketState {
-        val rawLines = listOf(
-            "CHOC COOKIES" to 3.99,
-            "DS OLIVE OIL" to 5.79,
-            "D/S MILK" to 1.49,
-            "BABY POTATOES" to 1.49,
-            "BARRYS LOOSE" to 4.35,
-            "D/S LARGE EGGS" to 1.85,
-            "KITCHEN TOWEL" to 1.19,
-            "D/S LARGE EGGS" to 5.35,
-            "FINGER CHILLI" to 0.99,
-            "DS GRINDER" to 1.69,
-            "ALWAYS TOWELS" to 1.50,
-            "APPLE BAG" to 2.19,
-            "BANANAS" to 1.92,
-            "TOMATOES" to 1.29,
-            "TOMATOES" to 1.29,
-            "TOOTHPASTE" to 8.00,
-            "MOISTURISER" to 11.50,
-            "SWEET POTATO" to 1.09,
-            "SWEET POTATO" to 1.09,
-            "ONION NET" to 0.99,
-        )
-        val receiptLines = rawLines.map { (rawName, price) ->
-            val name = cleanName(rawName)
-            ReceiptLine(idFor(name), name, price)
+    fun initialState(): BasketState = BasketState(
+        shopping = emptyList(),
+        groceries = emptyList(),
+        receipts = emptyList(),
+        storePrices = emptyMap(),
+        selectedStore = stores.first(),
+        budget = 0.0,
+        themeId = "sage",
+    )
+
+    fun detectStore(text: String): String? {
+        val normalized = text.uppercase(Locale.ROOT)
+        return when {
+            "DUNNES" in normalized -> "Dunnes Stores"
+            "TESCO" in normalized -> "Tesco"
+            "LIDL" in normalized -> "Lidl"
+            "SUPERVALU" in normalized || "SUPER VALUE" in normalized -> "SuperValu"
+            "ALDI" in normalized -> "Aldi"
+            else -> null
         }
-        val groceries = receiptLines.groupBy { it.id }.map { (id, matching) ->
-            val lastLine = matching.last()
-            Grocery(id, lastLine.name, lastLine.price, "Dunnes Stores", matching.size)
-        }
-        val receipt = GroceryReceipt(
-            id = "example-dunnes-receipt",
-            store = "Dunnes Stores",
-            branch = "Swan Centre",
-            date = "",
-            lines = receiptLines,
-            promotions = 4.0,
-            voucher = 10.0,
-        )
-        return BasketState(
-            shopping = listOf("Milk", "Bananas", "Tomatoes", "Large eggs", "Olive oil", "Sweet potato", "Baby potatoes", "Finger chilli")
-                .map { BasketLine(idFor(it)) },
-            groceries = groceries,
-            receipts = listOf(receipt),
-            storePrices = mapOf("Dunnes Stores" to groceries.associate { it.id to it.lastPrice }),
-            selectedStore = "Dunnes Stores",
-            budget = 60.0,
-            themeId = "sage",
-        )
     }
 
     fun parseReceipt(text: String): ParsedReceipt {
         val lines = mutableListOf<ReceiptLine>()
         var promotions = 0.0
         var voucher = 0.0
+        var total: Double? = null
         val amountAtEnd = Regex("^(.*?)(?:\\s+)(-?\\d+[.,]\\d{2})\\s*€?\\s*$")
+        val totalLine = Regex("(?i)^\\**\\s*(?:BAL|BALANCE|TOTAL|TOTAL DUE|GRAND TOTAL|AMOUNT PAID|AMOUNT DUE)\\s*[:€]?\\s*(-?\\d+[.,]\\d{2})\\s*$")
 
         text.lineSequence().forEach { source ->
             val cleaned = source.trim().trimEnd('<', '>').replace("€", "").trim()
+            totalLine.find(cleaned)?.groupValues?.getOrNull(1)?.let { rawTotal ->
+                total = rawTotal.replace(',', '.').toDoubleOrNull()
+            }
             val match = amountAtEnd.find(cleaned) ?: return@forEach
             val name = match.groupValues[1].trim()
             val amount = match.groupValues[2].replace(',', '.').toDoubleOrNull() ?: return@forEach
@@ -177,6 +155,6 @@ object BasketData {
                 lines += ReceiptLine(idFor(normalizedName), normalizedName, amount)
             }
         }
-        return ParsedReceipt(lines, promotions, voucher)
+        return ParsedReceipt(lines, promotions, voucher, total)
     }
 }
