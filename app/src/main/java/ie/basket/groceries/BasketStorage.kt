@@ -79,16 +79,25 @@ class BasketStorage(context: Context) {
 
     private fun decode(root: JSONObject): BasketState {
         val defaults = BasketData.initialState()
-        val shopping = root.optJSONArray("shopping").toList { item ->
-            BasketLine(item.getString("id"), item.optInt("quantity", 1), item.optBoolean("checked"))
-        }
+        val migratedIds = mutableMapOf<String, String>()
         val groceries = root.optJSONArray("groceries").toList { item ->
-            Grocery(item.getString("id"), item.getString("name"), item.optDouble("lastPrice"),
-                item.optString("store", "Dunnes Stores"), item.optInt("purchases"))
+            val oldId = item.getString("id")
+            val name = item.getString("name")
+            val id = BasketData.idFor(name).ifBlank { oldId }
+            migratedIds[oldId] = id
+            Grocery(id, name, item.optDouble("lastPrice"), item.optString("store", "Dunnes Stores"), item.optInt("purchases"))
+        }
+        val shopping = root.optJSONArray("shopping").toList { item ->
+            val oldId = item.getString("id")
+            BasketLine(migratedIds[oldId] ?: oldId, item.optInt("quantity", 1), item.optBoolean("checked"))
         }
         val receipts = root.optJSONArray("receipts").toList { receipt ->
             val lines = receipt.optJSONArray("lines").toList { line ->
-                ReceiptLine(line.getString("id"), line.getString("name"), line.optDouble("price"), line.optInt("quantity", 1))
+                val oldId = line.getString("id")
+                val name = line.getString("name")
+                val id = BasketData.idFor(name).ifBlank { oldId }
+                migratedIds[oldId] = id
+                ReceiptLine(id, name, line.optDouble("price"), line.optInt("quantity", 1))
             }
             GroceryReceipt(
                 receipt.getString("id"), receipt.optString("store", "Dunnes Stores"), receipt.optString("branch"),
@@ -103,7 +112,7 @@ class BasketStorage(context: Context) {
             json.keys().forEach { store ->
                 val storeJson = json.optJSONObject(store) ?: JSONObject()
                 put(store, buildMap {
-                    storeJson.keys().forEach { id -> put(id, storeJson.optDouble(id)) }
+                    storeJson.keys().forEach { id -> put(migratedIds[id] ?: id, storeJson.optDouble(id)) }
                 })
             }
         }

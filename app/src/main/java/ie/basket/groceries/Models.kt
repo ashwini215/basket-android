@@ -79,6 +79,16 @@ object BasketData {
     fun idFor(name: String): String = name.lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9]+"), "-")
         .trim('-')
+        .split('-')
+        .joinToString("-") { word ->
+            when {
+                word == "potatoes" -> "potato"
+                word == "tomatoes" -> "tomato"
+                word.endsWith("ies") && word.length > 4 -> word.dropLast(3) + "y"
+                word.endsWith("s") && word.length > 3 && word != "always" && !word.endsWith("ss") && !word.endsWith("us") && !word.endsWith("is") -> word.dropLast(1)
+                else -> word
+            }
+        }
 
     fun cleanName(raw: String): String {
         val cleaned = raw.trim()
